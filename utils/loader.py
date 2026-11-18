@@ -1,43 +1,51 @@
-import json
-import os
+from utils.database import get_connection
 
+def load_products(business_id):
 
-# ==========================================
-# Load Products
-# ==========================================
+    connection = get_connection()
 
-def load_products(filename):
+    cursor = connection.cursor(dictionary=True)
 
-    with open(f"products/{filename}") as f:
-        products = json.load(f)
+    cursor.execute(
+        """
+        SELECT *
+        FROM products
+        WHERE business_id = %s
+        ORDER BY name
+        """,
+        (business_id,)
+    )
+
+    products = cursor.fetchall()
+
+    cursor.close()
+    connection.close()
 
     return products
-    
-
-# ==========================================
-# Load Business
-# ==========================================
-
-def load_business(filename):
-
-    with open(f"businesses/{filename}") as f:
-        business = json.load(f)
-
-    return business
 
 
 # ==========================================
 # Find Business
 # ==========================================
 
-def find_business(phone):
+def find_business(whatsapp_number):
 
-    for filename in os.listdir("businesses"):
+    connection = get_connection()
 
-        business = load_business(filename)
+    cursor = connection.cursor(dictionary=True)
 
-        if business["phone"] == phone:
-           return business
+    cursor.execute(
+        """
+        SELECT *
+        FROM businesses
+        WHERE whatsapp_number = %s
+        """,
+        (whatsapp_number,)
+    )
 
-    return None
+    business = cursor.fetchone()
 
+    cursor.close()
+    connection.close()
+
+    return business

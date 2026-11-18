@@ -1,165 +1,89 @@
-import json
-import os
-from datetime import datetime
+from utils.database import get_connection
 
 
-# ==========================================
-# Create Orders File
-# ==========================================
+def get_customer_orders(business_id, customer_id, limit=5):
+    """Return the customer's newest orders from the database."""
+    connection = get_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        cursor.execute(
+            """
+            SELECT o.id, p.name AS product, o.quantity, p.unit, p.currency,
+                   o.total_price, o.status, o.ordered_at
+            FROM orders AS o
+            JOIN products AS p ON p.id = o.product_id
+            WHERE o.business_id = %s AND o.customer_id = %s
+            ORDER BY o.ordered_at DESC, o.id DESC
+            LIMIT %s
+            """,
+            (business_id, customer_id, limit),
+        )
+        return cursor.fetchall()
+    finally:
+        cursor.close()
+        connection.close()
 
-def create_orders_file(filename):
 
-    os.makedirs("orders", exist_ok=True)
+def save_order(business_id, customer_id, product_id, quantity):
+    """Create an order against the current, locked catalogue record.
 
-    filepath = os.path.join("orders", filename)
+    Prices and stock are read inside the transaction rather than trusting the
+    earlier catalogue snapshot that was provided to the language model.
+    """
+    quantity = int(quantity)
+    if quantity < 1:
+        raise ValueError("Order quantity must be at least one.")
 
-    if not os.path.exists(filepath):
-
-        with open(filepath, "w") as f:
-
-            json.dump(
-                {
-                    "next_order_id": 1,
-                    "orders": []
-                },
-                f,
-                indent=4
+    connection = get_connection()
+    cursor = connection.cursor(dictionary=True)
+    try:
+        connection.start_transaction()
+        cursor.execute(
+            """
+            SELECT id, name, category, unit, currency, price, stock, available
+            FROM products
+            WHERE id = %s AND business_id = %s
+            FOR UPDATE
+            """,
+            (product_id, business_id),
+        )
+        product = cursor.fetchone()
+        if not product or not product["available"]:
+            raise ValueError("That product is no longer available.")
+        if product["stock"] < quantity:
+            raise ValueError(
+                f"Only {product['stock']} {product['unit']}(s) of "
+                f"{product['name']} are available."
             )
 
-        print(f"Created orders file: {filepath}")
-
-
-# ==========================================
-# Load Orders
-# ==========================================
-
-def load_orders(filename):
-
-    create_orders_file(filename)
-
-    filepath = os.path.join("orders", filename)
-
-    try:
-
-        with open(filepath, "r") as f:
-            return json.load(f)
-
-    except json.JSONDecodeError:
-
-        print("=" * 60)
-        print("WARNING: Orders file is corrupted.")
-        print("Creating a new empty orders file...")
-        print("=" * 60)
-
-        data = {
-            "next_order_id": 1,
-            "orders": []
+        total = product["price"] * quantity
+        cursor.execute(
+            """
+            INSERT INTO orders
+              (business_id, customer_id, product_id, quantity, unit_price, total_price)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (business_id, customer_id, product["id"], quantity, product["price"], total),
+        )
+        order_id = cursor.lastrowid
+        cursor.execute(
+            "UPDATE products SET stock = stock - %s WHERE id = %s",
+            (quantity, product["id"]),
+        )
+        connection.commit()
+        return {
+            "id": order_id,
+            "product": product["name"],
+            "unit": product["unit"],
+            "currency": product["currency"],
+            "quantity": quantity,
+            "unit_price": product["price"],
+            "total_price": total,
+            "status": "pending",
         }
-
-        with open(filepath, "w") as f:
-            json.dump(data, f, indent=4)
-
-        return data
-
-
-# ==========================================
-# Save Order
-# ==========================================
-
-def save_order(filename, customer, product, quantity):
-    print("=" * 60)
-    print("ENTERED save_order()")
-    print("=" * 60)
-    
-    data = load_orders(filename)
-    print("Current next_order_id:", data["next_order_id"])
-
-    # --------------------------------------
-    # Ensure quantity is valid
-    # --------------------------------------
-
-    try:
-
-        quantity = int(quantity)
-
-        if quantity <= 0:
-            quantity = 1
-
-    except (TypeError, ValueError):
-
-        quantity = 1
-
-    # --------------------------------------
-    # Calculate Prices
-    # --------------------------------------
-
-    unit_price = product["price"]
-
-    total_price = unit_price * quantity
-
-    # --------------------------------------
-    # Create Order
-    # --------------------------------------
-
-    order = {
-
-        "order_id": data["next_order_id"],
-
-        "customer": customer,
-
-        "product_id": product["id"],
-
-        "product": product["name"],
-
-        "category": product["category"],
-
-        "quantity": quantity,
-
-        "unit": product["unit"],
-
-        "unit_price": unit_price,
-
-        "currency": product["currency"],
-
-        "total_price": total_price,
-
-        "status": "Pending",
-
-        "created_at": datetime.now().isoformat(timespec="seconds")
-    }
-
-    # --------------------------------------
-    # Save Order
-    # --------------------------------------
-    print("Appending order...")
-    data["orders"].append(order)
-    print("Orders after append:", len(data["orders"]))
-
-    data["next_order_id"] += 1
-
-    filepath = os.path.join("orders", filename)
-    print("Saving to:", filepath)
-    with open(filepath, "w") as f:
-
-        json.dump(data, f, indent=4)
-        print("JSON FILE UPDATED SUCCESSFULLY")
-
-    # --------------------------------------
-    # Debug
-    # --------------------------------------
-
-    print("=" * 60)
-    print("ORDER SAVED SUCCESSFULLY")
-    print("=" * 60)
-    print(f"Order ID    : {order['order_id']}")
-    print(f"Customer    : {customer}")
-    print(f"Product     : {order['product']}")
-    print(f"Category    : {order['category']}")
-    print(f"Quantity    : {quantity} {order['unit']}")
-    print(f"Unit Price  : {order['currency']} {unit_price}")
-    print(f"Total Price : {order['currency']} {total_price}")
-    print(f"Status      : {order['status']}")
-    print(f"Created At  : {order['created_at']}")
-    print("=" * 60)
-
-    return order
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+        connection.close()

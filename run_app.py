@@ -14,6 +14,7 @@ def check_dependencies():
         import flask
         import ollama
         import dotenv
+        import mysql.connector
         return True
     except ImportError as e:
         print(f"Missing dependency: {e.name}")
