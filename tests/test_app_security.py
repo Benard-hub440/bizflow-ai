@@ -50,6 +50,30 @@ class AppSecurityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/shopkeeper")
 
+    def test_shopkeeper_template_renders_with_pending_order(self):
+        template = app_module.app.jinja_env.get_template("shopkeeper.html")
+        with app_module.app.test_request_context("/shopkeeper/1"):
+            html = template.render(
+                businesses=None,
+                business={"id": 1, "business_name": "Test Business", "whatsapp_number": "whatsapp:+20000000000"},
+                products=[],
+                orders=[{
+                    "id": 7,
+                    "customer_phone": "whatsapp:+10000000000",
+                    "product": "Hammer",
+                    "quantity": 2,
+                    "unit": "piece",
+                    "currency": "KES",
+                    "total_price": 500,
+                    "ordered_at": None,
+                    "status": "pending",
+                }],
+                messages=[],
+            )
+
+        self.assertIn('value="pending"', html)
+        self.assertRegex(html, r'value="pending"\s+selected')
+
     def test_dashboard_write_rejects_invalid_csrf_token(self):
         self._authenticate()
         response = self.client.post(
