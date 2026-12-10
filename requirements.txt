@@ -1,6 +1,7 @@
 flask
 twilio
 python-dotenv
-ollama
 requests
 mysql-connector-python
+chromadb
+pypdf

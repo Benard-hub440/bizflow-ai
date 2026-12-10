@@ -167,6 +167,93 @@
         {% endif %}
 
         <section class="card section" aria-labelledby="products-title">
+          <section class="card section" aria-labelledby="knowledge-title">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title" id="knowledge-title">
+                  Business Knowledge Base
+                </h2>
+                <p class="section-description">
+                  Upload documents to help your WhatsApp assistant answer
+                  business-specific questions.
+                </p>
+              </div>
+              <span class="count">RAG</span>
+            </div>
+
+            <form
+              method="POST"
+              enctype="multipart/form-data"
+              action="/shopkeeper/{{ business.id }}/knowledge"
+            >
+              <input
+                type="hidden"
+                name="csrf_token"
+                value="{{ csrf_token() }}"
+              />
+
+              <label for="knowledge-document">Choose a business document</label>
+              <input
+                id="knowledge-document"
+                type="file"
+                name="document"
+                accept=".pdf,.txt,.csv"
+                required
+              />
+
+              <p class="section-description">
+                Supported formats: PDF, TXT and CSV. Maximum size: 10 MB.
+              </p>
+
+              <button class="button" type="submit">Upload document</button>
+            </form>
+
+            {% if documents %}
+            <div class="table-wrap" style="margin-top: 1.5rem;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Filename</th>
+                    <th>Type</th>
+                    <th>Size</th>
+                    <th>Status</th>
+                    <th>Uploaded</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for doc in documents %}
+                  <tr>
+                    <td>
+                      <span class="product-name">{{ doc.filename }}</span>
+                      {% if doc.error_message %}<span class="subtext" style="color: #d93838;">{{ doc.error_message }}</span>{% endif %}
+                    </td>
+                    <td>{{ doc.content_type or '—' }}</td>
+                    <td>{{ '%0.1f'|format(doc.file_size / 1024) }} KB</td>
+                    <td><span class="status status-{{ doc.status }}">{{ doc.status|title }}</span></td>
+                    <td>{{ doc.created_at.strftime('%b %-d, %Y') if doc.created_at else '—' }}</td>
+                    <td>
+                      <form
+                        method="post"
+                        action="/shopkeeper/{{ business.id }}/knowledge/{{ doc.id }}/delete"
+                        style="display: inline;"
+                      >
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}" />
+                        <button class="button" type="submit" style="background: #d93838; font-size: 0.8rem; padding: 0.3rem 0.6rem;">Delete</button>
+                      </form>
+                    </td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% else %}
+            <div class="table-empty" style="margin-top: 1rem;">
+              No documents uploaded yet.
+            </div>
+            {% endif %}
+          </section>
+
           <div class="section-head">
             <div>
               <h2 class="section-title" id="products-title">

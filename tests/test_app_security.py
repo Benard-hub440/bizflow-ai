@@ -1,4 +1,11 @@
 import os
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import os
 import unittest
 from unittest.mock import patch
 
@@ -38,9 +45,13 @@ class AppSecurityTests(unittest.TestCase):
             session["shopkeeper_authenticated"] = True
             session["csrf_token"] = csrf_token
 
+    def test_index_redirects_to_shopkeeper(self):
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/shopkeeper")
+
     def test_dashboard_requires_login(self):
         response = self.client.get("/shopkeeper")
-
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/login")
 

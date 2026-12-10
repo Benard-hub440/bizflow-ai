@@ -1,260 +1,354 @@
+
 import json
 import os
+import time
 
-import ollama
 import requests
 from dotenv import load_dotenv
 
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-load_dotenv(dotenv_path=os.path.join(PROJECT_ROOT, ".env"), override=False)
+# --------------------------------------------------
+# ENVIRONMENT CONFIGURATION
+# --------------------------------------------------
 
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"), override=False)
 
 VALID_INTENTS = {"order", "question", "unknown"}
-RESPONSE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "intent": {"type": "string", "enum": sorted(VALID_INTENTS)},
-        "reply": {"type": "string"},
-        "product": {"type": "string"},
-        "quantity": {"type": "integer", "minimum": 0},
-    },
-    "required": ["intent", "reply", "product", "quantity"],
-    "additionalProperties": False,
-}
 
+DEFAULT_REPLY = (
+    "Thanks for your message! Our system is currently experiencing high volume. Please try your request again in a moment."
+)
+
+REQUEST_TIMEOUT = 60
+FALLBACK_MODELS = ["gemini-3.5-flash-lite", "gemini-1.5-flash", "gemini-1.5-flash-8b"]
+
+
+
+# --------------------------------------------------
+# RESPONSE HANDLING
+# --------------------------------------------------
 
 def fallback_response():
+    """Return a safe response when AI processing fails."""
     return {
         "intent": "unknown",
-        "reply": "Sorry, I could not process that message. Please try again.",
+        "reply": DEFAULT_REPLY,
         "product": "",
         "quantity": 0,
     }
 
 
 def parse_response(value):
+    """Validate and normalize the AI response."""
+
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except json.JSONDecodeError:
-            text = value.strip()
             return {
                 "intent": "unknown",
-                "reply": text or fallback_response()["reply"],
+                "reply": value.strip() or DEFAULT_REPLY,
                 "product": "",
                 "quantity": 0,
             }
+
     if not isinstance(value, dict):
-        raise ValueError("Model response must be an object")
+        raise ValueError("AI response must be a JSON object.")
 
     intent = str(value.get("intent", "unknown")).casefold().strip()
+
     if intent not in VALID_INTENTS:
         intent = "unknown"
+
     reply = str(value.get("reply", "")).strip()
     product = str(value.get("product", "")).strip()
+
     try:
         quantity = int(value.get("quantity", 0))
     except (TypeError, ValueError):
         quantity = 0
+
     return {
         "intent": intent,
-        "reply": reply or fallback_response()["reply"],
+        "reply": reply or DEFAULT_REPLY,
         "product": product,
         "quantity": max(0, quantity),
     }
 
 
-def _normalize_api_base_url(value):
-    value = (value or "").strip().strip("\"'")
-    if not value:
-        return ""
-    if value.startswith(("http://", "https://")):
-        return value.rstrip("/")
-    return ""
+# --------------------------------------------------
+# API CONFIGURATION
+# --------------------------------------------------
+
+def get_api_credentials():
+    """Read remote AI credentials from environment variables."""
+
+    api_key = (
+        os.getenv("GEMINI_API_KEY")
+        or os.getenv("GEMMA_API_KEY")
+        or os.getenv("OPENAI_API_KEY")
+        or ""
+    ).strip().strip("\"'")
+
+    base_url = (
+        os.getenv("GEMMA_API_BASE_URL")
+        or os.getenv("OPENAI_BASE_URL")
+        or ""
+    ).strip().strip("\"'")
+
+    return api_key, base_url.rstrip("/")
 
 
-def _build_provider_endpoints(base_url):
-    candidates = []
-    normalized = _normalize_api_base_url(base_url)
-    if normalized:
-        candidates.append(normalized)
-        if "generativelanguage.googleapis.com" not in normalized and not normalized.endswith("/chat/completions"):
-            candidates.append(normalized + "/chat/completions")
+def build_provider_endpoints(base_url):
+    """Build the configured remote provider endpoint."""
 
-    if not normalized:
-        candidates.extend([
+    if not base_url:
+        return [
             "https://api.openai.com/v1/chat/completions",
             "https://openrouter.ai/api/v1/chat/completions",
             "https://api.groq.com/openai/v1/chat/completions",
-        ])
+        ]
 
-    seen = set()
-    ordered = []
-    for candidate in candidates:
-        if candidate and candidate not in seen:
-            seen.add(candidate)
-            ordered.append(candidate)
-    return ordered
+    if not base_url.startswith(("http://", "https://")):
+        raise ValueError("Invalid AI API base URL.")
 
+    if "generativelanguage.googleapis.com" in base_url:
+        return [base_url]
 
-def _extract_remote_content(payload):
-    if not isinstance(payload, dict):
-        return None
+    if base_url.endswith("/chat/completions"):
+        return [base_url]
 
-    choices = payload.get("choices") or []
-    if choices and isinstance(choices[0], dict):
-        message = choices[0].get("message") or {}
-        content = message.get("content")
-        if content is not None:
-            return content
-
-    if isinstance(payload.get("message"), dict):
-        content = payload["message"].get("content")
-        if content is not None:
-            return content
-
-    if payload.get("content") is not None:
-        return payload.get("content")
-
-    candidates = payload.get("candidates") or []
-    for candidate in candidates:
-        if not isinstance(candidate, dict):
-            continue
-        content = candidate.get("content") or {}
-        parts = content.get("parts") or []
-        non_thought_texts = []
-        for part in parts:
-            if isinstance(part, dict) and part.get("text") is not None:
-                if part.get("thought"):
-                    continue
-                non_thought_texts.append(part.get("text"))
-            elif isinstance(part, str):
-                non_thought_texts.append(part)
-        if non_thought_texts:
-            return "".join(non_thought_texts)
-        for part in reversed(parts):
-            if isinstance(part, dict) and part.get("text") is not None:
-                return part.get("text")
-            if isinstance(part, str):
-                return part
-
-    output = payload.get("output") or {}
-    if isinstance(output, dict):
-        candidates = output.get("candidates") or []
-        for candidate in candidates:
-            if not isinstance(candidate, dict):
-                continue
-            content = candidate.get("content") or {}
-            parts = content.get("parts") or []
-            for part in parts:
-                if isinstance(part, dict) and part.get("text") is not None:
-                    return part.get("text")
-                if isinstance(part, str):
-                    return part
-
-    return None
+    return [f"{base_url}/chat/completions"]
 
 
-def _build_google_contents(messages):
+# --------------------------------------------------
+# GOOGLE GEMINI REQUEST HELPERS
+# --------------------------------------------------
+
+def build_google_contents(messages):
+    """Convert chat messages into Gemini conversation format."""
+
     contents = []
+
     for message in messages:
         role = message.get("role", "user")
+
+        if role == "system":
+            continue
+
         if role == "assistant":
             role = "model"
-        elif role == "system":
-            continue
-        elif role != "user":
+        else:
             role = "user"
 
         contents.append({
             "role": role,
-            "parts": [{"text": str(message.get("content", ""))}],
+            "parts": [
+                {"text": str(message.get("content", ""))}
+            ],
         })
+
     return contents
 
 
-def _build_google_system_instruction(messages):
+def build_google_system_instruction(messages):
+    """Extract system instructions for Gemini."""
+
     for message in messages:
         if message.get("role") == "system" and message.get("content"):
-            return {"parts": [{"text": str(message["content"])}]}
+            return {
+                "parts": [
+                    {"text": str(message["content"])}
+                ]
+            }
+
     return None
 
 
-def ask_ai(model, messages):
-    """Ask the configured model for a schema-constrained decision, failing safely.
+# --------------------------------------------------
+# AI RESPONSE EXTRACTION
+# --------------------------------------------------
 
-    This function is defensive: any unexpected exception will return the
-    `fallback_response()` so the chat interface always receives a reply.
+def extract_remote_content(payload):
+    """Extract generated text from supported provider responses."""
+
+    if not isinstance(payload, dict):
+        return None
+
+    # OpenAI-compatible responses
+    choices = payload.get("choices") or []
+
+    if choices:
+        message = choices[0].get("message", {})
+        content = message.get("content")
+
+        if content is not None:
+            return content
+
+    # Gemini responses
+    candidates = payload.get("candidates") or []
+
+    for candidate in candidates:
+        content = candidate.get("content", {})
+        parts = content.get("parts", [])
+
+        texts = [
+            part["text"]
+            for part in parts
+            if isinstance(part, dict)
+            and part.get("text") is not None
+            and not part.get("thought")
+        ]
+
+        if texts:
+            return "".join(texts)
+
+    return payload.get("content")
+
+
+# --------------------------------------------------
+# REMOTE AI REQUEST
+# --------------------------------------------------
+
+def request_openai_compatible(endpoint, api_key, model, messages):
+    """Send a request to an OpenAI-compatible provider."""
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+    }
+
+    response = requests.post(
+        endpoint,
+        headers=headers,
+        json=payload,
+        timeout=REQUEST_TIMEOUT,
+    )
+
+    response.raise_for_status()
+
+    return response.json()
+
+
+def request_google(endpoint, api_key, model, messages):
+    """Send a request to Google's Gemini API with retry and backoff on rate limits."""
+
+    url = f"{endpoint}/models/{model}:generateContent"
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+
+    payload = {
+        "contents": build_google_contents(messages),
+        "generationConfig": {
+            "temperature": 0,
+            "maxOutputTokens": 1024,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    system_instruction = build_google_system_instruction(messages)
+
+    if system_instruction:
+        payload["systemInstruction"] = system_instruction
+
+    for attempt in range(3):
+        try:
+            response = requests.post(
+                url,
+                headers=headers,
+                json=payload,
+                timeout=REQUEST_TIMEOUT,
+            )
+            if response.status_code == 429:
+                if attempt < 2:
+                    time.sleep((attempt + 1) * 3)
+                    continue
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException:
+            if attempt == 2:
+                raise
+            time.sleep((attempt + 1) * 2)
+
+    raise RuntimeError("Gemini request failed after retries.")
+
+
+# --------------------------------------------------
+# MAIN AI FUNCTION
+# --------------------------------------------------
+
+def ask_ai(model, messages):
     """
+    Send messages to the configured remote AI provider.
+
+    Returns a normalized response or a safe fallback.
+    No local Ollama fallback is used.
+    """
+
     model_name = (model or "").strip().strip("\"'")
+
     if not model_name:
         return fallback_response()
 
-    try:
-        api_key = (os.getenv("GEMMA_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip().strip("\"'")
-        api_base_url = (os.getenv("GEMMA_API_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "").strip().strip("\"'")
+    api_key, base_url = get_api_credentials()
 
-        if api_key:
-            endpoints = _build_provider_endpoints(api_base_url)
-            last_error = None
+    if not api_key:
+        print("AI configuration error: API key is missing.")
+        return fallback_response()
+
+    models_to_try = [model_name]
+    for m in FALLBACK_MODELS:
+        if m not in models_to_try:
+            models_to_try.append(m)
+
+    try:
+        endpoints = build_provider_endpoints(base_url)
+
+        for current_model in models_to_try:
             for endpoint in endpoints:
                 try:
-                    normalized_endpoint = endpoint
-                    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-                    payload = {
-                        "model": model_name,
-                        "messages": messages,
-                        "temperature": 0,
-                        "response_format": {"type": "json_object"},
-                    }
-
                     if "generativelanguage.googleapis.com" in endpoint:
-                        normalized_endpoint = f"{endpoint}/models/{model_name}:generateContent"
-                        headers = {
-                            "Content-Type": "application/json",
-                            "x-goog-api-key": api_key,
-                        }
-                        system_instruction = _build_google_system_instruction(messages)
-                        payload = {
-                            "model": f"models/{model_name}",
-                            "contents": _build_google_contents(messages),
-                            "generationConfig": {
-                                "temperature": 0,
-                                "maxOutputTokens": 1024,
-                                "responseMimeType": "application/json",
-                            },
-                        }
-                        if system_instruction is not None:
-                            payload["systemInstruction"] = system_instruction
+                        payload = request_google(
+                            endpoint,
+                            api_key,
+                            current_model,
+                            messages,
+                        )
+                    else:
+                        payload = request_openai_compatible(
+                            endpoint,
+                            api_key,
+                            current_model,
+                            messages,
+                        )
 
-                    response = requests.post(normalized_endpoint, headers=headers, json=payload, timeout=60)
-                    response.raise_for_status()
-                    payload = response.json()
-                    content = _extract_remote_content(payload)
+                    content = extract_remote_content(payload)
+
                     if not content:
-                        raise ValueError("Model response was empty")
+                        raise ValueError("AI returned an empty response.")
+
                     return parse_response(content)
-                except (requests.RequestException, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
-                    status_code = getattr(getattr(exc, "response", None), "status_code", None)
-                    last_error = f"HTTP {status_code}" if status_code else type(exc).__name__
-                    print(f"Remote AI request failed for {endpoint}: {last_error}")
 
-            if last_error is not None:
-                print(f"All remote AI endpoints failed; returning safe fallback. Last error: {last_error}")
-                return fallback_response()
+                except Exception as exc:
+                    print(
+                        f"AI request failed with model {current_model} at ({endpoint}): {exc}"
+                    )
+                    continue
 
-        try:
-            response = ollama.chat(
-                model=model_name,
-                messages=messages,
-                format=RESPONSE_SCHEMA,
-                options={"temperature": 0},
-            )
-            return parse_response(response["message"]["content"])
-        except (KeyError, TypeError, ValueError, json.JSONDecodeError, ollama.ResponseError) as exc:
-            print(f"AI request failed safely: {exc}")
-            return fallback_response()
-    except Exception as exc:  # top-level catch to guarantee a response
-        print(f"Unexpected error in ask_ai: {exc}")
-        return fallback_response()
+        print("All configured AI endpoints and models failed.")
+
+    except (ValueError, requests.RequestException) as exc:
+        print(f"AI configuration/request error: {type(exc).__name__}")
+
+    return fallback_response()

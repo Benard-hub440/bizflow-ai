@@ -1,15 +1,22 @@
 import os
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from utils.ai import ask_ai, parse_response
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+from utils.ai import ask_ai, parse_response, DEFAULT_REPLY
 
 
 class AskAITests(unittest.TestCase):
     def test_parse_response_normalizes_invalid_payload(self):
         parsed = parse_response({"intent": "unknown", "reply": "", "product": 3, "quantity": "two"})
         self.assertEqual(parsed["intent"], "unknown")
-        self.assertEqual(parsed["reply"], "Sorry, I could not process that message. Please try again.")
+        self.assertEqual(parsed["reply"], DEFAULT_REPLY)
         self.assertEqual(parsed["product"], "3")
         self.assertEqual(parsed["quantity"], 0)
 
