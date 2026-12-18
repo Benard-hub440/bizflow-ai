@@ -3,3 +3,15 @@
 venv/
 __pycache__/
 *.py[cod]
+data/
+utils/data/
+tests/data/
+.env.production
+.env.*.local
+cloudflared/*.json
+cloudflared/*.pem
+uploads/
+mysql_data/
+chroma_data/
+
+
