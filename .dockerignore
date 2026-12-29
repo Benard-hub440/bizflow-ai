@@ -1,0 +1,16 @@
+.git
+.gitignore
+AGENTS.md
+.env
+.env.*
+venv
+.venv
+__pycache__
+*.py[cod]
+data
+uploads
+mysql_data
+chroma_data
+tests
+.agents
+.codex

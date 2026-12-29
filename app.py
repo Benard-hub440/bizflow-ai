@@ -1,7 +1,9 @@
 import hmac
 import os
 import secrets
+import shutil
 from functools import wraps
+from pathlib import Path
 
 from dotenv import load_dotenv
 from flask import Flask, Response, abort, redirect, render_template, request, session, url_for
@@ -45,6 +47,7 @@ from utils.knowledge import (
 )
 from utils.rag import ingest_document, delete_vectors, search_knowledge
 app = Flask(__name__)
+UPLOADS_PATH = Path(os.getenv("UPLOADS_PATH", str(Path(PROJECT_ROOT) / "uploads")))
 app.config.update(
     SECRET_KEY=os.getenv("FLASK_SECRET_KEY"),
     SESSION_COOKIE_HTTPONLY=True,
@@ -400,6 +403,10 @@ def delete_knowledge_document_route(business_id, document_id):
                 app.logger.exception("Could not delete vectors from ChromaDB.")
 
         delete_document_record(document_id, business_id)
+        shutil.rmtree(
+            UPLOADS_PATH / str(business_id) / str(document_id),
+            ignore_errors=True,
+        )
     except Exception as exc:
         app.logger.exception("Could not delete knowledge document: %s", exc)
         return Response("Could not delete document.", status=500)
@@ -456,6 +463,11 @@ def upload_knowledge_document(business_id):
             content_hash=content_hash,
         )
 
+        document_directory = UPLOADS_PATH / str(business_id) / str(document_id)
+        shutil.rmtree(document_directory, ignore_errors=True)
+        document_directory.mkdir(parents=True, exist_ok=True)
+        (document_directory / filename).write_bytes(file_bytes)
+
         update_document_status(document_id, "processing")
 
         result = ingest_document(
@@ -507,11 +519,7 @@ def upload_knowledge_document(business_id):
             except Exception:
                 app.logger.exception("Could not update document status.")
 
-        error_detail = str(exc).strip() or "Document processing failed. Please try again."
-        return Response(
-            error_detail,
-            status=500,
-        )
+        return Response("Document processing failed. Please try again.", status=500)
 
 
 @app.get("/health")
